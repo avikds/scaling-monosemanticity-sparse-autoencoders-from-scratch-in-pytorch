@@ -1009,3 +1009,107 @@ def max_neuron_correlation(feats, neurons):
 
     return best, arg
 
+# Step 11 - feature_splits
+def feature_splits(dirs_small, dirs_large, tau=0.7):
+    """
+    Match features from a larger SAE dictionary to features
+    from a smaller SAE dictionary using cosine similarity.
+
+    Args:
+        dirs_small: Tensor of shape (D, F_s), containing unit-normalized
+                    feature directions from the smaller SAE.
+        dirs_large: Tensor of shape (D, F_l), containing unit-normalized
+                    feature directions from the larger SAE.
+        tau: Minimum cosine similarity required to establish a match.
+
+    Returns:
+        Dictionary containing:
+            parent: Int64 tensor of shape (F_l,).
+                    Index of the matching small feature, or -1
+                    if no match satisfies the threshold.
+
+            best: Float tensor of shape (F_l,).
+                  Maximum cosine similarity for each large feature.
+
+            children: Int64 tensor of shape (F_s,).
+                      Number of large features assigned to each
+                      small feature.
+    """
+
+    # Validate input dimensions.
+    if dirs_small.ndim != 2 or dirs_large.ndim != 2:
+        raise ValueError("Both feature direction tensors must be 2D.")
+
+    if dirs_small.shape[0] != dirs_large.shape[0]:
+        raise ValueError("Both dictionaries must have the same model dimension.")
+
+    if dirs_small.shape[1] == 0:
+        raise ValueError("The smaller dictionary must contain at least one feature.")
+
+    if not dirs_small.is_floating_point() or not dirs_large.is_floating_point():
+        raise TypeError("Feature directions must use floating-point tensors.")
+
+    if dirs_small.device != dirs_large.device:
+        raise ValueError("Both dictionaries must be on the same device.")
+
+    # Determine a common computation dtype.
+    dtype = torch.promote_types(dirs_small.dtype, dirs_large.dtype)
+
+    # Use at least float32 for stable cosine similarity calculations.
+    if dtype in (torch.float16, torch.bfloat16):
+        dtype = torch.float32
+
+    small = dirs_small.to(dtype=dtype)
+    large = dirs_large.to(dtype=dtype)
+
+    # Calculate the L2 norms of all feature direction columns.
+    small_norms = torch.linalg.vector_norm(small, dim=0)
+    large_norms = torch.linalg.vector_norm(large, dim=0)
+
+    # Calculate pairwise dot products between small and large features.
+    # Shape: (F_s, F_l).
+    similarities = small.T @ large
+
+    # Divide by the product of the corresponding column norms
+    # to obtain cosine similarities.
+    denominators = small_norms[:, None] * large_norms[None, :]
+
+    # Avoid division by zero for any zero-length feature direction.
+    similarities = torch.where(
+        denominators > 0,
+        similarities / denominators.clamp_min(
+            torch.finfo(dtype).tiny
+        ),
+        torch.zeros_like(similarities)
+    )
+
+    # Restrict floating-point rounding errors to the valid cosine range.
+    similarities = similarities.clamp(-1.0, 1.0)
+
+    # For each large feature, find its best-matching small feature.
+    # The resulting tensors have shape (F_l,).
+    best, best_idx = similarities.max(dim=0)
+
+    # Assign a parent only when the best cosine similarity
+    # meets or exceeds the threshold tau.
+    parent = torch.where(
+        best >= tau,
+        best_idx,
+        torch.full_like(best_idx, -1)
+    )
+
+    # Count how many large features have each small feature as their parent.
+    # Features without a matching parent are excluded.
+    n_small = dirs_small.shape[1]
+
+    children = torch.bincount(
+        parent[parent >= 0],
+        minlength=n_small
+    )
+
+    return {
+        "parent": parent.long(),
+        "best": best,
+        "children": children.long()
+    }
+
