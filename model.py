@@ -442,3 +442,68 @@ def sae_metrics(sae, x, batch_size=4096):
         "dead_fraction": float(dead_fraction),
     }
 
+# Step 6 - train_sae
+def train_sae(sae, x, steps, lam=5.0, lr=1e-3, batch_size=256, seed=0):
+    """
+    Train a Sparse Autoencoder using Adam optimization.
+
+    Each training step samples a mini-batch of activation vectors
+    with replacement and optimizes the SAE loss.
+
+    Args:
+        sae: SparseAutoencoder instance to train.
+        x: Scaled activation tensor of shape (N, D).
+        steps: Number of training updates.
+        lam: Coefficient controlling the sparsity penalty.
+        lr: Learning rate for the Adam optimizer.
+        batch_size: Number of activation vectors per training batch.
+        seed: Random seed for reproducible mini-batch sampling.
+
+    Returns:
+        losses: List of Python floats containing the training loss
+                at every optimization step.
+    """
+
+    # Create a seeded random number generator for reproducible sampling.
+    gen = torch.Generator().manual_seed(seed)
+
+    # Initialize the Adam optimizer.
+    opt = torch.optim.Adam(sae.parameters(), lr=lr)
+
+    # Number of activation vectors available for training.
+    N = x.shape[0]
+
+    # Store the training loss from each optimization step.
+    losses = []
+
+    # Perform the specified number of training updates.
+    for _ in range(steps):
+
+        # Randomly sample batch_size indices with replacement.
+        idx = torch.randint(
+            0,
+            N,
+            (batch_size,),
+            generator=gen
+        )
+
+        # Retrieve the corresponding activation vectors.
+        batch = x[idx]
+
+        # Compute the total SAE training loss.
+        loss = sae_loss(sae, batch, lam)[0]
+
+        # Clear gradients from the previous optimization step.
+        opt.zero_grad()
+
+        # Backpropagate the loss through the encoder and decoder.
+        loss.backward()
+
+        # Update the SAE parameters using Adam.
+        opt.step()
+
+        # Record the scalar training loss.
+        losses.append(float(loss))
+
+    return losses
+

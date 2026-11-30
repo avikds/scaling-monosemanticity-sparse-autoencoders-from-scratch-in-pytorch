@@ -15,6 +15,7 @@ python scaffold.py
 - [x] **3.** SparseAutoencoder
 - [x] **4.** sae_loss
 - [x] **5.** sae_metrics
+- [x] **6.** train_sae
 
 ---
 
