@@ -1,3 +1,5 @@
+# Results
+
 ```
 [1] TinyGPT on TinyStories: 19,000 training rows of 32 word-level tokens, vocabulary 512.
     4 pre-norm blocks, d_model = 64, 267,648 parameters, 600 AdamW updates: training loss 5.43 to 1.90, held-out 1.64.
