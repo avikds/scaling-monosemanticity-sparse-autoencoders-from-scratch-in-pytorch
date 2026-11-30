@@ -1349,3 +1349,184 @@ def clamp_feature(model, sae, idx, layer, scale, j, value):
 
     return logits
 
+# Step 14 - attribution_and_ablation
+def attribution_and_ablation(model, sae, idx, layer, scale, pos, good, bad):
+    """
+    Compare gradient-based feature attribution with exact feature ablation.
+
+    For each SAE feature active at the selected token position:
+
+        Attribution:
+            f_i * (gradient . W_dec[:, i])
+
+        Ablation:
+            Original logit difference - logit difference after
+            setting feature i to zero, while preserving the
+            original SAE reconstruction error.
+
+    All feature ablations are evaluated together as one batch.
+
+    Args:
+        model: TinyGPT language model.
+        sae: Trained SparseAutoencoder.
+        idx: Int64 input tensor of shape (1, n).
+        layer: Number of model blocks processed before intervention.
+        scale: Dataset-wide activation scaling factor.
+        pos: Token position at which features are analyzed.
+        good: Vocabulary token ID whose logit is being favored.
+        bad: Vocabulary token ID whose logit is being opposed.
+
+    Returns:
+        Dictionary containing:
+            features: Active feature indices, increasing, int64.
+            activation: Activation of each active feature.
+            attribution: Gradient-based attribution.
+            ablation: Exact drop in the logit difference.
+            metric: Original logit difference as a Python float.
+    """
+
+    # Validate the input prompt and parameters.
+    if idx.ndim != 2 or idx.shape[0] != 1:
+        raise ValueError("idx must have shape (1, n).")
+
+    if idx.dtype != torch.long:
+        raise TypeError("idx must have dtype torch.int64.")
+
+    if not 0 <= pos < idx.shape[1]:
+        raise ValueError("pos must be a valid token position.")
+
+    scale = float(scale)
+
+    if scale <= 0:
+        raise ValueError("scale must be positive.")
+
+    # ---------------------------------------------------------
+    # 1. Obtain the scaled residual stream and SAE activations.
+    # ---------------------------------------------------------
+
+    # Gradients are not required through the earlier model blocks.
+    with torch.no_grad():
+        x = scale * model.run_to(idx, layer)
+
+        # Extract SAE feature activations at the selected position.
+        f = sae.encode(x[0, pos])
+
+        # Select active features in increasing index order.
+        features = torch.nonzero(
+            f > 0,
+            as_tuple=True
+        )[0]
+
+        # Store the activation of each active feature.
+        activation = f[features]
+
+    # ---------------------------------------------------------
+    # 2. Calculate the original metric and its gradient.
+    # ---------------------------------------------------------
+
+    # Enable gradient tracking for the scaled residual stream.
+    x_grad = x.detach().requires_grad_(True)
+
+    with torch.enable_grad():
+
+        # Run the remaining model blocks in the original activation scale.
+        logits = model.run_from(x_grad / scale, layer)
+
+        # Validate vocabulary indices using the actual logits dimension.
+        vocab_size = logits.shape[-1]
+
+        if not (0 <= good < vocab_size):
+            raise ValueError("good must be a valid vocabulary token ID.")
+
+        if not (0 <= bad < vocab_size):
+            raise ValueError("bad must be a valid vocabulary token ID.")
+
+        # Calculate the original logit difference at the selected position.
+        metric_tensor = (
+            logits[0, pos, good] - logits[0, pos, bad]
+        )
+
+        # Calculate the gradient with respect to the scaled residual stream.
+        grad = torch.autograd.grad(
+            metric_tensor,
+            x_grad
+        )[0]
+
+        # Extract the gradient at the intervention position.
+        grad_pos = grad[0, pos].detach()
+
+        # Store the original metric as a Python float.
+        metric = float(metric_tensor.detach().item())
+
+    # ---------------------------------------------------------
+    # 3. Calculate gradient-based feature attribution.
+    # ---------------------------------------------------------
+
+    # Retrieve the decoder directions of all active features.
+    # Shape: (D, A) -> transpose -> (A, D).
+    decoder_directions = sae.W_dec[:, features].T.detach()
+
+    # Calculate attribution:
+    # attribution_i = f_i * (gradient . W_dec[:, i]).
+    attribution = activation * (
+        decoder_directions @ grad_pos
+    )
+
+    # ---------------------------------------------------------
+    # 4. Perform exact feature ablation.
+    # ---------------------------------------------------------
+
+    num_active = features.numel()
+
+    if num_active > 0:
+
+        # Create one independent residual-stream copy for each active feature.
+        # Shape: (A, n, D).
+        x_ablated = x.detach().expand(
+            num_active, -1, -1
+        ).clone()
+
+        # Remove each feature's contribution at the selected position only.
+        # The original SAE reconstruction error remains unchanged.
+        #
+        # x_ablated[a, pos] =
+        #     x[pos] - activation[a] * W_dec[:, features[a]]
+        x_ablated[:, pos, :] -= (
+            activation.unsqueeze(1) * decoder_directions
+        )
+
+        # Evaluate all ablations together as one batch.
+        with torch.no_grad():
+            ablated_logits = model.run_from(
+                x_ablated / scale,
+                layer
+            )
+
+            # Calculate the logit difference after each ablation.
+            ablated_metrics = (
+                ablated_logits[:, pos, good]
+                - ablated_logits[:, pos, bad]
+            )
+
+            # Calculate the exact drop caused by each feature ablation.
+            ablation = metric - ablated_metrics
+
+        # Ensure the returned ablation values have no attached gradients.
+        ablation = ablation.detach()
+
+    else:
+        # Return empty tensors when no features are active.
+        ablation = x.new_empty((0,))
+
+    # ---------------------------------------------------------
+    # 5. Return the comparison results.
+    # ---------------------------------------------------------
+
+    return {
+        "features": features.detach(),
+        "activation": activation.detach(),
+        "attribution": attribution.detach(),
+        "ablation": ablation,
+        "metric": metric
+    }
+
