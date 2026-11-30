@@ -11,6 +11,7 @@ python scaffold.py
 ## Steps
 
 - [x] **1.** cache_activations
+- [x] **2.** activation_scale
 
 ---
 

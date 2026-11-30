@@ -124,3 +124,47 @@ def cache_activations(model, data, layer, batch_size=64):
         "pos": torch.cat(pos_cache, dim=0),
     }
 
+# Step 2 - activation_scale
+import math
+
+
+def activation_scale(x):
+    """
+    Compute a single dataset-wide scaling factor for residual-stream activations.
+
+    The scaling factor ensures that the average squared L2 norm of the
+    scaled activation vectors equals the residual-stream dimension D.
+
+    Args:
+        x: Float tensor of shape (N, D), containing raw residual-stream
+           activation vectors.
+
+    Returns:
+        c: Python float, the global activation scaling factor.
+    """
+
+    # Validate the input tensor dimensions.
+    if x.ndim != 2:
+        raise ValueError("x must be a 2D tensor of shape (N, D).")
+
+    num_tokens, d_model = x.shape
+
+    if num_tokens == 0 or d_model == 0:
+        raise ValueError("x must contain at least one token and one feature.")
+
+    # Calculate the squared L2 norm of each activation vector.
+    squared_norms = x.pow(2).sum(dim=1)
+
+    # Calculate the average squared L2 norm across the entire dataset.
+    mean_squared_norm = squared_norms.mean().item()
+
+    if mean_squared_norm == 0:
+        raise ValueError("Cannot normalize activations with zero average squared norm.")
+
+    # Compute one global scaling factor for the entire dataset.
+    # This ensures that E[||c * x||^2] = D.
+    c = math.sqrt(d_model / mean_squared_norm)
+
+    # Return the scaling factor as a Python float.
+    return float(c)
+
