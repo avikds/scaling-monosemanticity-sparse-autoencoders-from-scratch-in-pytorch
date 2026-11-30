@@ -168,3 +168,123 @@ def activation_scale(x):
     # Return the scaling factor as a Python float.
     return float(c)
 
+# Step 3 - SparseAutoencoder
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class SparseAutoencoder(nn.Module):
+    """
+    Sparse Autoencoder (SAE) with a ReLU encoder and a linear decoder.
+
+    Parameters:
+        W_enc: Encoder weights of shape (F, D).
+        b_enc: Encoder bias of shape (F,).
+        W_dec: Decoder weights of shape (D, F).
+        b_dec: Decoder bias of shape (D,).
+
+    Methods:
+        encode(x): Encode input vectors into sparse feature activations.
+        decode(f): Reconstruct input vectors from feature activations.
+        forward(x): Return reconstructed inputs and feature activations.
+        decoder_norms(): Return the L2 norm of each decoder column.
+        feature_directions(): Return unit-normalized decoder columns.
+    """
+
+    def __init__(self, d_model, n_features, init_norm=0.1, seed=0):
+        super().__init__()
+
+        # Create a reproducible random number generator.
+        generator = torch.Generator().manual_seed(seed)
+
+        # Initialize decoder weights with shape (D, F).
+        W = torch.randn(d_model, n_features, generator=generator)
+
+        # Rescale every decoder column to have the specified L2 norm.
+        W = W * (init_norm / W.norm(dim=0, keepdim=True))
+
+        # Initialize decoder weights.
+        self.W_dec = nn.Parameter(W)
+
+        # Initialize encoder weights as a copy of the transposed decoder.
+        self.W_enc = nn.Parameter(W.T.clone())
+
+        # Initialize encoder and decoder biases to zero.
+        self.b_enc = nn.Parameter(torch.zeros(n_features))
+        self.b_dec = nn.Parameter(torch.zeros(d_model))
+
+    def encode(self, x):
+        """
+        Encode input vectors into non-negative feature activations.
+
+        Args:
+            x: Input tensor of shape (..., D).
+
+        Returns:
+            Feature activations of shape (..., F).
+        """
+
+        # Apply the linear encoder followed by ReLU.
+        return F.relu(x @ self.W_enc.T + self.b_enc)
+
+    def decode(self, f):
+        """
+        Reconstruct input vectors from feature activations.
+
+        Args:
+            f: Feature activation tensor of shape (..., F).
+
+        Returns:
+            Reconstructed tensor of shape (..., D).
+        """
+
+        # Apply the linear decoder without any activation function.
+        return f @ self.W_dec.T + self.b_dec
+
+    def forward(self, x):
+        """
+        Perform a complete sparse autoencoder forward pass.
+
+        Args:
+            x: Input tensor of shape (..., D).
+
+        Returns:
+            x_hat: Reconstructed input tensor of shape (..., D).
+            f: Non-negative feature activations of shape (..., F).
+        """
+
+        # Encode the input into sparse feature activations.
+        f = self.encode(x)
+
+        # Decode the feature activations into a reconstruction.
+        x_hat = self.decode(f)
+
+        return x_hat, f
+
+    def decoder_norms(self):
+        """
+        Calculate the L2 norm of every decoder column.
+
+        Returns:
+            Tensor of shape (F,), containing the decoder column norms.
+        """
+
+        # Each decoder column represents one learned feature direction.
+        return torch.linalg.vector_norm(self.W_dec, dim=0)
+
+    def feature_directions(self):
+        """
+        Return unit-normalized decoder columns without modifying W_dec.
+
+        Returns:
+            Tensor of shape (D, F), containing normalized feature directions.
+        """
+
+        # Normalize each decoder column independently.
+        # Clamp the denominator to avoid division by zero.
+        norms = self.decoder_norms().clamp_min(
+            torch.finfo(self.W_dec.dtype).tiny
+        )
+
+        return self.W_dec / norms.unsqueeze(0)
+
