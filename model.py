@@ -1260,3 +1260,92 @@ def coverage_crossing(freqs, covered, n_bins=8):
 
     return centres, coverage, crossing
 
+# Step 13 - clamp_feature
+def clamp_feature(model, sae, idx, layer, scale, j, value):
+    """
+    Steer a language model by clamping one SAE feature to a fixed
+    activation value at every token position.
+
+    The SAE operates in scaled activation space. The original
+    reconstruction error is preserved during feature intervention.
+
+    Args:
+        model: TinyGPT language model.
+        sae: Trained SparseAutoencoder instance.
+        idx: Int64 tensor of shape (B, n), containing input token IDs.
+        layer: Number of model blocks processed before the SAE intervention.
+        scale: Dataset-wide activation scaling factor used during SAE training.
+        j: Index of the SAE feature to clamp.
+        value: Desired feature activation value.
+
+    Returns:
+        logits: Tensor of shape (B, n, vocab_size), containing the
+                model logits after feature steering.
+    """
+
+    # Validate input parameters.
+    if idx.ndim != 2:
+        raise ValueError("idx must be a 2D tensor of shape (B, n).")
+
+    if idx.dtype != torch.long:
+        raise TypeError("idx must have dtype torch.int64.")
+
+    if scale <= 0:
+        raise ValueError("scale must be positive.")
+
+    if not 0 <= j < sae.W_dec.shape[1]:
+        raise ValueError("j must be a valid SAE feature index.")
+
+    if sae.W_dec.shape[0] != sae.b_dec.numel():
+        raise ValueError("Invalid SAE decoder dimensions.")
+
+    scale = float(scale)
+
+    # Switch the model and SAE to evaluation mode.
+    model.eval()
+    sae.eval()
+
+    # Perform feature steering without computing gradients.
+    with torch.no_grad():
+
+        # Run the model through the first `layer` blocks.
+        # Shape: (B, n, D).
+        x_raw = model.run_to(idx, layer)
+
+        # Convert the residual stream into the scaled activation space
+        # used during SAE training.
+        x = x_raw * scale
+
+        # Encode the scaled residual stream into SAE feature activations.
+        # Shape: (B, n, F).
+        f = sae.encode(x)
+
+        # Calculate the difference between the desired feature activation
+        # and its original activation at every token position.
+        delta = value - f[..., j]
+
+        # Obtain the decoder direction corresponding to feature j.
+        # Shape: (D,).
+        decoder_direction = sae.W_dec[:, j]
+
+        # Modify the residual stream in scaled space.
+        # The original SAE reconstruction error remains unchanged:
+        #
+        # x' = x + (value - f_j) * W_dec[:, j]
+        #
+        # This is equivalent to replacing feature j with `value`
+        # while keeping all other feature activations unchanged.
+        x_steered = (
+            x
+            + delta.unsqueeze(-1) * decoder_direction
+        )
+
+        # Convert the steered residual stream back to the model's
+        # original activation scale.
+        x_steered = x_steered / scale
+
+        # Run the remaining model blocks and return the logits.
+        logits = model.run_from(x_steered, layer)
+
+    return logits
+
