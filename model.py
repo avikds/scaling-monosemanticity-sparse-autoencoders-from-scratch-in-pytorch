@@ -912,3 +912,100 @@ def specificity_by_level(acts, scores, n_buckets=5):
 
     return results
 
+# Step 10 - max_neuron_correlation
+def max_neuron_correlation(feats, neurons):
+    """
+    Calculate the maximum absolute Pearson correlation between
+    each SAE feature and every neuron.
+
+    Args:
+        feats: Float tensor of shape (N, k), containing activations
+               of k SAE features across N tokens.
+        neurons: Float tensor of shape (N, M), containing activations
+                 of M neurons across the same N tokens.
+
+    Returns:
+        best: Float tensor of shape (k,), containing the maximum
+              absolute correlation for each feature.
+
+        arg: Int64 tensor of shape (k,), containing the index of
+             the neuron with the maximum absolute correlation.
+
+    Constant columns are assigned zero correlation.
+    """
+
+    # Validate the input dimensions.
+    if feats.ndim != 2 or neurons.ndim != 2:
+        raise ValueError("feats and neurons must both be 2D tensors.")
+
+    if feats.shape[0] != neurons.shape[0]:
+        raise ValueError("feats and neurons must contain the same number of tokens.")
+
+    if feats.shape[0] == 0:
+        raise ValueError("At least one token is required.")
+
+    if feats.shape[1] == 0 or neurons.shape[1] == 0:
+        raise ValueError("Both inputs must contain at least one feature and neuron.")
+
+    # Use float64 when either input is float64; otherwise use float32
+    # for numerically stable correlation calculations.
+    dtype = (
+        torch.float64
+        if feats.dtype == torch.float64 or neurons.dtype == torch.float64
+        else torch.float32
+    )
+
+    # Move both tensors to the same device and computation dtype.
+    feats = feats.to(dtype=dtype)
+    neurons = neurons.to(device=feats.device, dtype=dtype)
+
+    # Center each feature and neuron column by subtracting its mean.
+    feats_centered = feats - feats.mean(dim=0, keepdim=True)
+    neurons_centered = neurons - neurons.mean(dim=0, keepdim=True)
+
+    # Calculate the numerator of every pairwise Pearson correlation.
+    # Shape: (k, M).
+    numerator = feats_centered.T @ neurons_centered
+
+    # Calculate the L2 norms of all centered feature columns.
+    feat_norms = torch.linalg.vector_norm(
+        feats_centered,
+        dim=0
+    )
+
+    # Calculate the L2 norms of all centered neuron columns.
+    neuron_norms = torch.linalg.vector_norm(
+        neurons_centered,
+        dim=0
+    )
+
+    # Calculate the denominator for every feature-neuron pair.
+    # Shape: (k, M).
+    denominator = feat_norms[:, None] * neuron_norms[None, :]
+
+    # Avoid division by zero for constant columns.
+    safe_denominator = torch.where(
+        denominator > 0,
+        denominator,
+        torch.ones_like(denominator)
+    )
+
+    # Calculate Pearson correlations.
+    correlations = numerator / safe_denominator
+
+    # Assign zero correlation whenever either column is constant.
+    correlations = torch.where(
+        denominator > 0,
+        correlations,
+        torch.zeros_like(correlations)
+    )
+
+    # Remove minor floating-point deviations outside [-1, 1].
+    correlations = correlations.clamp(-1.0, 1.0)
+
+    # Find the maximum absolute correlation for each feature.
+    # argmax returns the first neuron index in case of a tie.
+    best, arg = correlations.abs().max(dim=1)
+
+    return best, arg
+

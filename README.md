@@ -19,6 +19,7 @@ python scaffold.py
 - [x] **7.** compute_optimal
 - [x] **8.** activation_buckets
 - [x] **9.** specificity_by_level
+- [x] **10.** max_neuron_correlation
 
 ---
 
