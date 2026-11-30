@@ -507,3 +507,94 @@ def train_sae(sae, x, steps, lam=5.0, lr=1e-3, batch_size=256, seed=0):
 
     return losses
 
+# Step 7 - compute_optimal
+import numpy as np
+
+
+def compute_optimal(runs):
+    """
+    Identify the compute-optimal frontier and fit power laws
+    for loss, dictionary size (F), and training steps (S).
+
+    Compute is defined as:
+        C = F * S
+
+    A run belongs to the frontier if its loss is strictly lower
+    than the loss of every previously retained run with lower
+    or equal compute.
+
+    Args:
+        runs: List of dictionaries containing:
+              "F": Number of SAE features.
+              "S": Number of training steps.
+              "loss": Training loss.
+
+    Returns:
+        Dictionary containing:
+            frontier: Compute-optimal runs in increasing compute order.
+            loss: [exponent, intercept] for loss versus compute.
+            F: [exponent, intercept] for feature count versus compute.
+            S: [exponent, intercept] for training steps versus compute.
+    """
+
+    # Sort runs by increasing compute, breaking ties by increasing loss.
+    # This also ensures that the best run at a given compute is considered first.
+    sorted_runs = sorted(
+        runs,
+        key=lambda run: (run["F"] * run["S"], run["loss"])
+    )
+
+    # Identify the compute-optimal frontier.
+    frontier = []
+    best_loss = float("inf")
+
+    for run in sorted_runs:
+
+        # Retain a run only if its loss improves upon all previously
+        # retained runs with equal or lower compute.
+        if run["loss"] < best_loss:
+            frontier.append(run)
+            best_loss = run["loss"]
+
+    # Extract compute, feature count, training steps, and loss
+    # from the retained frontier.
+    compute = np.array(
+        [run["F"] * run["S"] for run in frontier],
+        dtype=float
+    )
+
+    losses = np.array(
+        [run["loss"] for run in frontier],
+        dtype=float
+    )
+
+    features = np.array(
+        [run["F"] for run in frontier],
+        dtype=float
+    )
+
+    steps = np.array(
+        [run["S"] for run in frontier],
+        dtype=float
+    )
+
+    # Convert the quantities to base-10 logarithms.
+    log_compute = np.log10(compute)
+    log_losses = np.log10(losses)
+    log_features = np.log10(features)
+    log_steps = np.log10(steps)
+
+    # Fit straight lines using least-squares regression.
+    # Each result contains [exponent, intercept].
+    loss_fit = np.polyfit(log_compute, log_losses, 1)
+    feature_fit = np.polyfit(log_compute, log_features, 1)
+    step_fit = np.polyfit(log_compute, log_steps, 1)
+
+    # Return the original frontier dictionaries and fitted parameters.
+    return {
+        "frontier": frontier,
+        "loss": [float(loss_fit[0]), float(loss_fit[1])],
+        "F": [float(feature_fit[0]), float(feature_fit[1])],
+        "S": [float(step_fit[0]), float(step_fit[1])]
+    }
+
