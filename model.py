@@ -733,3 +733,182 @@ def activation_buckets(acts, n_top=10, n_buckets=5, per_bucket=10, seed=0):
 
     return top, buckets
 
+# Step 9 - specificity_by_level
+def rubric_scores(data, rows, pos, concept, near=2):
+    """
+    Calculate programmatic specificity scores for highlighted tokens.
+
+    Scoring rubric:
+        3: The highlighted token belongs to the concept.
+        2: A concept token appears among the `near` preceding tokens.
+        1: A concept token appears somewhere earlier in the context.
+        0: No concept token appears in the preceding context.
+
+    Position 0 (BOS) is excluded from the context.
+
+    Args:
+        data: Token tensor of shape (rows, n).
+        rows: 1D tensor containing original row indices.
+        pos: 1D tensor containing highlighted token positions.
+        concept: Set of token IDs representing the concept.
+        near: Number of preceding positions to inspect.
+
+    Returns:
+        Int64 tensor of shape (M,) containing specificity scores.
+    """
+
+    if data.ndim != 2:
+        raise ValueError("data must be a 2D tensor.")
+
+    if rows.ndim != 1 or pos.ndim != 1:
+        raise ValueError("rows and pos must be 1D tensors.")
+
+    if rows.numel() != pos.numel():
+        raise ValueError("rows and pos must have the same length.")
+
+    if near < 0:
+        raise ValueError("near cannot be negative.")
+
+    num_rows, seq_len = data.shape
+
+    row_idx = rows.to(device=data.device, dtype=torch.long)
+    pos_idx = pos.to(device=data.device, dtype=torch.long)
+
+    if row_idx.numel() > 0:
+        if torch.any((row_idx < 0) | (row_idx >= num_rows)):
+            raise ValueError("Invalid row index.")
+
+        if torch.any((pos_idx < 1) | (pos_idx >= seq_len)):
+            raise ValueError("Invalid token position.")
+
+    # Convert concept token IDs into a tensor.
+    if isinstance(concept, torch.Tensor):
+        concept_ids = concept.to(
+            device=data.device,
+            dtype=data.dtype
+        ).reshape(-1)
+    else:
+        concept_ids = torch.tensor(
+            list(concept),
+            dtype=data.dtype,
+            device=data.device
+        )
+
+    # Initialize all specificity scores to zero.
+    scores = torch.zeros(
+        row_idx.numel(),
+        dtype=torch.long,
+        device=data.device
+    )
+
+    if concept_ids.numel() == 0:
+        return scores
+
+    # Check whether the highlighted token directly belongs to the concept.
+    highlighted = data[row_idx, pos_idx]
+    current_match = torch.isin(highlighted, concept_ids)
+
+    # Direct concept matches receive the maximum score of 3.
+    scores[current_match] = 3
+
+    # Evaluate the preceding context for all remaining entries.
+    for i in range(row_idx.numel()):
+
+        if current_match[i]:
+            continue
+
+        row = row_idx[i].item()
+        position = pos_idx[i].item()
+
+        # Examine the immediately preceding `near` tokens.
+        # Position 0 (BOS) is excluded.
+        near_start = max(1, position - near)
+
+        near_context = data[row, near_start:position]
+
+        if torch.isin(near_context, concept_ids).any():
+            scores[i] = 2
+
+        # Otherwise, examine the entire preceding context.
+        elif torch.isin(
+            data[row, 1:position],
+            concept_ids
+        ).any():
+            scores[i] = 1
+
+    return scores
+
+
+def specificity_by_level(acts, scores, n_buckets=5):
+    """
+    Calculate specificity statistics for each activation bucket.
+
+    Returns a list of dictionaries containing:
+        count: Number of tokens in the bucket.
+        mean: Average specificity score.
+        share3: Fraction of scores equal to 3.
+
+    Empty buckets return a dictionary with count=0 and
+    mean=None, share3=None.
+
+    Args:
+        acts: 1D tensor of feature activations.
+        scores: 1D tensor of specificity scores.
+        n_buckets: Number of activation buckets.
+
+    Returns:
+        List of n_buckets dictionaries, with bucket 0 first.
+    """
+
+    # Validate input dimensions.
+    if acts.ndim != 1 or scores.ndim != 1:
+        raise ValueError("acts and scores must be 1D tensors.")
+
+    if acts.numel() != scores.numel():
+        raise ValueError("acts and scores must have the same length.")
+
+    if n_buckets < 1:
+        raise ValueError("n_buckets must be at least 1.")
+
+    # Assign each activation to its corresponding bucket.
+    # Zero and negative activations receive index -1.
+    indices = bucket_index(acts, n_buckets)
+
+    results = []
+
+    for k in range(n_buckets):
+
+        # Select scores belonging to the current bucket.
+        mask = indices == k
+        bucket_scores = scores[mask]
+
+        count = bucket_scores.numel()
+
+        # Empty buckets must still return a dictionary.
+        if count == 0:
+            results.append({
+                "count": 0,
+                "mean": None,
+                "share3": None
+            })
+            continue
+
+        # Calculate the average specificity score.
+        mean_score = bucket_scores.float().mean().item()
+
+        # Calculate the fraction of scores equal to 3.
+        share3 = (
+            (bucket_scores == 3)
+            .float()
+            .mean()
+            .item()
+        )
+
+        results.append({
+            "count": int(count),
+            "mean": float(mean_score),
+            "share3": float(share3)
+        })
+
+    return results
+

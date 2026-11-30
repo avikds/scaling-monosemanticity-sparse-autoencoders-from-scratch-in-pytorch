@@ -18,6 +18,7 @@ python scaffold.py
 - [x] **6.** train_sae
 - [x] **7.** compute_optimal
 - [x] **8.** activation_buckets
+- [x] **9.** specificity_by_level
 
 ---
 
