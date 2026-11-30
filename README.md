@@ -14,6 +14,7 @@ python scaffold.py
 - [x] **2.** activation_scale
 - [x] **3.** SparseAutoencoder
 - [x] **4.** sae_loss
+- [x] **5.** sae_metrics
 
 ---
 

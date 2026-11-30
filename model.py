@@ -328,3 +328,117 @@ def sae_loss(sae, x, lam):
 
     return loss, mse, sparsity
 
+# Step 5 - sae_metrics
+def sae_metrics(sae, x, batch_size=4096):
+    """
+    Evaluate a trained Sparse Autoencoder on a sample of input activations.
+
+    Computes:
+        1. L0: Average number of active features per token.
+        2. FVE: Fraction of variance explained.
+        3. MSE: Mean squared reconstruction error.
+        4. Alive: Boolean mask indicating features active at least once.
+        5. Dead fraction: Proportion of features that never activate.
+
+    Evaluation is performed in consecutive batches without gradient tracking.
+
+    Args:
+        sae: Trained SparseAutoencoder instance.
+        x: Input activation tensor of shape (N, D), already scaled.
+        batch_size: Number of activation vectors processed per batch.
+
+    Returns:
+        Dictionary containing:
+            l0: Python float, average active features per token.
+            fve: Python float, fraction of variance explained.
+            mse: Python float, mean squared reconstruction error.
+            alive: Boolean tensor of shape (F,).
+            dead_fraction: Python float, proportion of dead features.
+    """
+
+    # Validate the input dimensions and batch size.
+    if x.ndim != 2:
+        raise ValueError("x must be a 2D tensor of shape (N, D).")
+
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1.")
+
+    num_tokens, d_model = x.shape
+
+    if num_tokens == 0 or d_model == 0:
+        raise ValueError("x must contain at least one token and one feature.")
+
+    # Calculate the global mean of the input activations.
+    # This mean is used as the baseline for the variance calculation.
+    x_mean = x.mean(dim=0)
+
+    # Initialize accumulators for the evaluation metrics.
+    total_active_features = 0.0
+    total_squared_error = 0.0
+    total_variance = 0.0
+
+    # Identify whether each SAE feature has activated at least once.
+    num_features = sae.W_enc.shape[0]
+    alive = torch.zeros(
+        num_features,
+        dtype=torch.bool,
+        device=x.device
+    )
+
+    # Evaluate the SAE without computing gradients.
+    with torch.no_grad():
+
+        # Process activation vectors in consecutive batches.
+        for start in range(0, num_tokens, batch_size):
+
+            end = min(start + batch_size, num_tokens)
+            x_batch = x[start:end]
+
+            # Obtain the reconstructed activations and feature activations.
+            x_hat, f = sae(x_batch)
+
+            # Count the number of active features for each token.
+            # A feature is active whenever its activation is strictly positive.
+            active_counts = (f > 0).sum(dim=-1)
+
+            total_active_features += active_counts.sum().item()
+
+            # Accumulate the total squared reconstruction error.
+            # Sum across both tokens and input dimensions.
+            total_squared_error += (
+                (x_batch - x_hat).pow(2).sum().item()
+            )
+
+            # Accumulate the total variance relative to the global mean.
+            total_variance += (
+                (x_batch - x_mean).pow(2).sum().item()
+            )
+
+            # Mark features that activated at least once in this batch.
+            alive |= (f > 0).any(dim=0)
+
+    # Calculate the average number of active features per token.
+    l0 = total_active_features / num_tokens
+
+    # Calculate the average squared reconstruction error per token.
+    mse = total_squared_error / num_tokens
+
+    # Calculate the fraction of variance explained.
+    if total_variance > 0:
+        fve = 1.0 - total_squared_error / total_variance
+    else:
+        # Handle a constant input dataset without division by zero.
+        fve = 1.0 if total_squared_error == 0 else 0.0
+
+    # Calculate the fraction of features that never activated.
+    dead_fraction = (~alive).float().mean().item()
+
+    # Return the evaluation metrics.
+    return {
+        "l0": float(l0),
+        "fve": float(fve),
+        "mse": float(mse),
+        "alive": alive,
+        "dead_fraction": float(dead_fraction),
+    }
+
