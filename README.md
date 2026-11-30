@@ -13,6 +13,7 @@ python scaffold.py
 - [x] **1.** cache_activations
 - [x] **2.** activation_scale
 - [x] **3.** SparseAutoencoder
+- [x] **4.** sae_loss
 
 ---
 

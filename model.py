@@ -288,3 +288,43 @@ class SparseAutoencoder(nn.Module):
 
         return self.W_dec / norms.unsqueeze(0)
 
+# Step 4 - sae_loss
+def sae_loss(sae, x, lam):
+    """
+    Calculate the Sparse Autoencoder training loss.
+
+    The total loss consists of:
+        1. Mean squared reconstruction error.
+        2. Decoder-norm-weighted L1 sparsity penalty.
+
+    Args:
+        sae: SparseAutoencoder instance.
+        x: Input activation tensor of shape (N, D).
+        lam: Scalar coefficient controlling the sparsity penalty.
+
+    Returns:
+        loss: Total SAE loss.
+        mse: Mean squared reconstruction error.
+        sparsity: Mean decoder-norm-weighted L1 penalty.
+    """
+
+    # Reconstruct the input and obtain the feature activations.
+    x_hat, f = sae(x)
+
+    # Calculate the squared reconstruction error.
+    # Sum across the D input dimensions, then average across tokens.
+    mse = (x - x_hat).pow(2).sum(dim=-1).mean()
+
+    # Calculate the L2 norm of each decoder column.
+    # Shape: (F,).
+    decoder_norms = sae.decoder_norms()
+
+    # Weight each feature activation by its corresponding decoder norm.
+    # Sum across features, then average across tokens.
+    sparsity = (f * decoder_norms).sum(dim=-1).mean()
+
+    # Combine reconstruction and sparsity losses.
+    loss = mse + lam * sparsity
+
+    return loss, mse, sparsity
+
