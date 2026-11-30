@@ -1113,3 +1113,150 @@ def feature_splits(dirs_small, dirs_large, tau=0.7):
         "children": children.long()
     }
 
+# Step 12 - coverage_crossing
+def coverage_crossing(freqs, covered, n_bins=8):
+    """
+    Analyze feature coverage as a function of concept frequency.
+
+    Concept frequencies are converted to log10 space and divided
+    into equally spaced bins.
+
+    For each non-empty bin, calculate:
+        1. The bin center in log10 frequency.
+        2. The fraction of concepts covered by a feature.
+
+    Find the first pair of consecutive recorded bins where
+    coverage crosses 0.5 upward, and interpolate the crossing
+    linearly in log10 frequency.
+
+    Args:
+        freqs: One positive frequency value per concept.
+        covered: Boolean values indicating whether each concept
+                 has an SAE feature.
+        n_bins: Number of equally spaced frequency bins.
+
+    Returns:
+        centres: List of Python floats containing the centers
+                 of non-empty bins in log10 frequency space.
+
+        coverage: List of Python floats containing the fraction
+                  of covered concepts in each non-empty bin.
+
+        crossing: Python float containing the frequency at which
+                  coverage first crosses 0.5, or None if it never
+                  crosses upward.
+    """
+
+    # Validate the number of bins.
+    if n_bins < 1:
+        raise ValueError("n_bins must be at least 1.")
+
+    # Convert frequencies and coverage indicators to tensors.
+    # Float64 is used for accurate logarithmic calculations.
+    freqs = torch.as_tensor(
+        freqs,
+        dtype=torch.float64,
+        device="cpu"
+    )
+
+    covered = torch.as_tensor(
+        covered,
+        dtype=torch.bool,
+        device="cpu"
+    )
+
+    # Validate input dimensions.
+    if freqs.ndim != 1 or covered.ndim != 1:
+        raise ValueError("freqs and covered must be 1D.")
+
+    if freqs.numel() != covered.numel():
+        raise ValueError("freqs and covered must have the same length.")
+
+    if freqs.numel() == 0:
+        raise ValueError("At least one concept is required.")
+
+    # Concept frequencies must be positive and finite.
+    if not torch.isfinite(freqs).all() or (freqs <= 0).any():
+        raise ValueError("All frequencies must be positive and finite.")
+
+    # Convert concept frequencies into log10 space.
+    log_freqs = torch.log10(freqs)
+
+    # Determine the minimum and maximum log frequencies.
+    min_log = log_freqs.min()
+    max_log = log_freqs.max()
+
+    # Handle the special case where all concepts have identical frequency.
+    if min_log == max_log:
+        centres = [float(min_log.item())]
+        coverage = [float(covered.float().mean().item())]
+
+        return centres, coverage, None
+
+    # Create n_bins + 1 equally spaced bin boundaries.
+    edges = torch.linspace(
+        min_log.item(),
+        max_log.item(),
+        steps=n_bins + 1,
+        dtype=torch.float64
+    )
+
+    # Assign every concept to a frequency bin.
+    # Internal boundaries belong to the bin on their right.
+    # The maximum frequency is included in the final bin.
+    bin_indices = torch.bucketize(
+        log_freqs,
+        edges[1:-1],
+        right=True
+    )
+
+    # Store the centers and coverage values of non-empty bins.
+    centres = []
+    coverage = []
+
+    for b in range(n_bins):
+
+        # Identify concepts belonging to the current bin.
+        mask = bin_indices == b
+
+        # Skip empty bins.
+        if not mask.any():
+            continue
+
+        # Calculate the center of the current bin in log10 space.
+        centre = (edges[b] + edges[b + 1]) / 2
+
+        # Calculate the fraction of covered concepts in this bin.
+        bin_coverage = covered[mask].float().mean()
+
+        centres.append(float(centre.item()))
+        coverage.append(float(bin_coverage.item()))
+
+    # Find the first upward crossing of the 0.5 coverage threshold.
+    crossing = None
+
+    for i in range(len(coverage) - 1):
+
+        c0 = coverage[i]
+        c1 = coverage[i + 1]
+
+        # A crossing occurs when the current coverage is below 0.5
+        # and the next recorded bin reaches or exceeds 0.5.
+        if c0 < 0.5 <= c1:
+
+            # Linearly interpolate the crossing point in log10 space.
+            fraction = (0.5 - c0) / (c1 - c0)
+
+            log_crossing = (
+                centres[i]
+                + fraction * (centres[i + 1] - centres[i])
+            )
+
+            # Convert the interpolated log frequency back to
+            # the original frequency scale.
+            crossing = float(10.0 ** log_crossing)
+
+            break
+
+    return centres, coverage, crossing
+
