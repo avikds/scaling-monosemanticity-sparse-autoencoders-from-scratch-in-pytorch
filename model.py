@@ -598,3 +598,138 @@ def compute_optimal(runs):
         "S": [float(step_fit[0]), float(step_fit[1])]
     }
 
+# Step 8 - activation_buckets
+def bucket_index(acts, n_buckets=5):
+    """
+    Assign each activation to an equally spaced activation bucket.
+
+    Positive activations are assigned to buckets based on their
+    proportion of the maximum activation.
+
+    Non-positive activations receive an index of -1.
+
+    Args:
+        acts: 1D float tensor containing feature activations.
+        n_buckets: Number of activation buckets.
+
+    Returns:
+        Int64 tensor of the same shape as acts containing
+        the bucket index for each activation.
+    """
+
+    # Validate the input.
+    if acts.ndim != 1:
+        raise ValueError("acts must be a 1D tensor.")
+
+    if n_buckets < 1:
+        raise ValueError("n_buckets must be at least 1.")
+
+    # Handle an empty activation tensor.
+    if acts.numel() == 0:
+        return torch.empty_like(acts, dtype=torch.long)
+
+    # Find the maximum activation across the sample.
+    max_act = acts.max()
+
+    # If no activation is positive, assign -1 to every entry.
+    if max_act <= 0:
+        return torch.full(
+            acts.shape,
+            -1,
+            dtype=torch.long,
+            device=acts.device
+        )
+
+    # Calculate bucket indices using:
+    # ceil(activation * n_buckets / max_activation) - 1
+    indices = torch.ceil(
+        acts * n_buckets / max_act
+    ).long() - 1
+
+    # Clip positive activation indices to valid bucket boundaries.
+    indices = indices.clamp(0, n_buckets - 1)
+
+    # Assign -1 to all zero or negative activations.
+    indices = torch.where(
+        acts > 0,
+        indices,
+        torch.full_like(indices, -1)
+    )
+
+    return indices
+
+
+def activation_buckets(acts, n_top=10, n_buckets=5, per_bucket=10, seed=0):
+    """
+    Select representative activation examples using activation buckets.
+
+    Returns:
+        top: Indices of the n_top largest positive activations,
+             ordered from largest to smallest.
+
+        buckets: List of n_buckets int64 tensors containing
+                 randomly sampled indices from each activation bucket.
+                 Bucket 0 contains the weakest positive activations.
+    """
+
+    # Validate the input and sampling parameters.
+    if acts.ndim != 1:
+        raise ValueError("acts must be a 1D tensor.")
+
+    if n_top < 0:
+        raise ValueError("n_top cannot be negative.")
+
+    if n_buckets < 1:
+        raise ValueError("n_buckets must be at least 1.")
+
+    if per_bucket < 0:
+        raise ValueError("per_bucket cannot be negative.")
+
+    # Assign every activation to its corresponding bucket.
+    indices = bucket_index(acts, n_buckets)
+
+    # Sort activations in descending order.
+    # Stable sorting preserves the original index order when values tie.
+    sorted_indices = torch.argsort(
+        acts,
+        descending=True,
+        stable=True
+    )
+
+    # Retain only indices with strictly positive activations.
+    positive_indices = sorted_indices[acts[sorted_indices] > 0]
+
+    # Select the n_top strongest positive activations.
+    top = positive_indices[:n_top]
+
+    # Initialize one seeded generator for reproducible sampling.
+    # The same generator is used across all buckets in order.
+    gen = torch.Generator().manual_seed(seed)
+
+    # Store the sampled indices for each activation bucket.
+    buckets = []
+
+    for k in range(n_buckets):
+
+        # Find indices belonging to the current bucket.
+        # nonzero returns indices in increasing order.
+        inside = torch.nonzero(
+            indices == k,
+            as_tuple=True
+        )[0]
+
+        # Randomly select up to per_bucket indices without replacement.
+        # The CPU-generated permutation is moved to the input device
+        # when necessary for device-compatible indexing.
+        perm = torch.randperm(
+            len(inside),
+            generator=gen
+        )[:per_bucket]
+
+        selected = inside[perm.to(inside.device)]
+
+        # Store the sampled indices for the current bucket.
+        buckets.append(selected)
+
+    return top, buckets
+
